@@ -1,0 +1,854 @@
+URBANMARKET — CÓDIGO COMPLETO
+================================
+Este documento reúne el contenido de todos los archivos del proyecto.
+Cada sección comienza con la ruta donde debe guardarse en el repositorio.
+IMPORTANTE: no pegues este documento entero como un único archivo .ts; crea cada archivo usando su ruta y copia el contenido de su sección.
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/README.md
+==========================================================================================
+
+# UrbanMarket
+
+Marketplace universitario de moda urbana. Aplicación full-stack con React, TypeScript, Node.js, Express y SQLite. Incluye catálogo, búsqueda, filtros, carrito, cálculo de importes, generación de órdenes y pagos simulados.
+
+## Integrantes
+Completar antes de entregar:
+
+| Nombre completo | Matrícula |
+|---|---|
+| Integrante 1 | Matrícula |
+| Integrante 2 | Matrícula |
+| Integrante 3 | Matrícula |
+
+## Requisitos
+- Node.js 20 o superior
+- npm
+
+## Ejecutar en desarrollo
+
+### 1. Backend
+```bash
+cd backend
+npm install
+npm run dev
+```
+API: `http://localhost:4000/api`
+
+### 2. Frontend (otra terminal)
+```bash
+cd frontend
+npm install
+npm run dev
+```
+Aplicación: `http://localhost:5173`
+
+La base SQLite se crea automáticamente en `backend/data/urbanmarket.sqlite` y se inicializa con productos de demostración.
+
+## Pruebas
+```bash
+cd backend
+npm test
+```
+
+## Endpoints principales
+- `GET /api/products?q=&category=&minPrice=&maxPrice=` catálogo y filtros
+- `GET /api/products/:id` detalle
+- `POST /api/orders` crear orden y simular pago
+- `GET /api/orders/:id` consultar orden
+
+## Reglas de negocio
+- El precio debe ser mayor que cero.
+- La cantidad debe ser un entero positivo.
+- No se permite agregar más unidades que el stock disponible.
+- El total se calcula en el servidor; el frontend no determina el importe final.
+- Los pagos son simulados. No se guardan datos reales de tarjetas.
+
+## Estructura
+```text
+UrbanMarket/
+├── backend/
+│   └── src/
+│       ├── domain/       # Entidades y contratos POO
+│       ├── application/  # Casos de uso
+│       ├── infrastructure/ # SQLite y repositorios
+│       ├── http/         # Express, rutas y controladores
+│       └── server.ts
+├── frontend/
+│   └── src/
+├── docs/
+│   ├── uml.mmd
+│   └── casos-de-prueba.md
+└── README.md
+```
+
+## Conceptos POO demostrados
+- **Abstracción:** `Producto` es una clase abstracta y `MetodoPago` es una interfaz.
+- **Herencia:** `Playera`, `Pantalon`, `Sudadera` y `Tenis` extienden `Producto`.
+- **Polimorfismo:** cada producto implementa `obtenerDetalles()`; los métodos de pago implementan `procesar()`.
+- **Encapsulamiento:** propiedades privadas y métodos que validan cambios.
+- **Composición:** `Carrito` contiene `ItemCarrito`; `Orden` conserva sus líneas de compra.
+- **SOLID:** repositorios por interfaz, servicios con una responsabilidad y pagos intercambiables.
+
+## Nota académica
+Este repositorio es una base funcional para el proyecto. Antes de entregar, el equipo debe ejecutar la aplicación y las pruebas, completar integrantes/matrículas, revisar el UML contra cualquier cambio de código y agregar capturas de evidencia.
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/.gitignore
+==========================================================================================
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build output
+backend/dist/
+frontend/dist/
+
+# Local database and runtime files
+backend/data/*.sqlite
+backend/data/*.sqlite-shm
+backend/data/*.sqlite-wal
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/package.json
+==========================================================================================
+
+{
+  "name": "urbanmarket-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "better-sqlite3": "^11.8.1",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.13.4",
+    "supertest": "^7.0.0",
+    "@types/supertest": "^6.0.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/application/CatalogoService.ts
+==========================================================================================
+
+import { ProductRepository } from "../infrastructure/ProductRepository.js";
+export class CatalogoService {
+  constructor(private readonly products = new ProductRepository()) {}
+  listar(filtros:{q?:string;categoria?:string;minPrice?:number;maxPrice?:number}) { return this.products.listar(filtros); }
+  obtener(id:number) { return this.products.obtener(id); }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/application/OrdenService.ts
+==========================================================================================
+
+import { Carrito } from "../domain/Carrito.js";
+import { PagoTarjeta, PagoTransferencia, type MetodoPago } from "../domain/Pago.js";
+import { Orden } from "../domain/Orden.js";
+import { ProductRepository } from "../infrastructure/ProductRepository.js";
+import { OrderRepository } from "../infrastructure/OrderRepository.js";
+
+export class OrdenService {
+  constructor(private readonly products = new ProductRepository(), private readonly orders = new OrderRepository()) {}
+  crear(input:{items:{productoId:number;cantidad:number}[];metodoPago:"tarjeta"|"transferencia"}) {
+    if (!Array.isArray(input.items) || input.items.length === 0) throw new Error("El carrito está vacío");
+    const carrito = new Carrito();
+    for (const linea of input.items) {
+      const producto = this.products.obtener(Number(linea.productoId));
+      if (!producto) throw new Error(`Producto ${linea.productoId} no encontrado`);
+      carrito.agregar(producto, Number(linea.cantidad));
+    }
+    const subtotal = carrito.subtotal, envio = carrito.envio, total = carrito.total;
+    const metodo: MetodoPago = input.metodoPago === "transferencia" ? new PagoTransferencia() : new PagoTarjeta();
+    const pago = metodo.procesar(total);
+    if (!pago.aprobado) throw new Error("El pago fue rechazado");
+    for (const item of carrito.obtenerItems()) this.products.actualizarStock(item.producto.id,item.cantidad);
+    const id = this.orders.crear({fecha:new Date().toISOString(),subtotal,envio,total,estadoPago:"APROBADO",referenciaPago:pago.referencia,items:JSON.stringify(carrito.obtenerItems().map(i=>({productoId:i.producto.id,nombre:i.producto.nombre,precio:i.producto.precio,cantidad:i.cantidad,subtotal:i.subtotal})))});
+    return this.orders.obtener(id);
+  }
+  obtener(id:number) { return this.orders.obtener(id); }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/domain/Carrito.test.ts
+==========================================================================================
+
+import { describe,it,expect } from "vitest";
+import { Playera } from "./Productos.js";
+import { Carrito, ItemCarrito } from "./Carrito.js";
+const playera = () => new Playera(1,"Playera Test",300,10,"","", "M","Algodón");
+
+describe("Reglas del carrito",()=>{
+  it("CP01 agrega un producto",()=>{ const c=new Carrito(); c.agregar(playera()); expect(c.obtenerItems()).toHaveLength(1); });
+  it("CP02 elimina un producto",()=>{ const c=new Carrito(); c.agregar(playera()); c.eliminar(1); expect(c.obtenerItems()).toHaveLength(0); });
+  it("CP03 modifica cantidades",()=>{ const c=new Carrito(); c.agregar(playera()); c.modificar(1,3); expect(c.obtenerItems()[0].cantidad).toBe(3); });
+  it("CP04 calcula subtotal precio por cantidad",()=>{ expect(new ItemCarrito(playera(),2).subtotal).toBe(600); });
+  it("CP05 calcula envío gratis desde $1,200",()=>{ const c=new Carrito(); c.agregar(playera(),4); expect(c.envio).toBe(0); expect(c.total).toBe(1200); });
+  it("CP06 rechaza cantidades superiores al stock",()=>{ expect(()=>new ItemCarrito(playera(),11)).toThrow("stock"); });
+  it("CP07 rechaza cantidades no positivas",()=>{ expect(()=>new ItemCarrito(playera(),0)).toThrow("entero positivo"); });
+  it("CP08 encapsula y valida el cambio de precio",()=>{ const p=playera(); expect(()=>p.cambiarPrecio(-5)).toThrow("mayor que cero"); });
+});
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/domain/Carrito.ts
+==========================================================================================
+
+import type { Producto } from "./Producto.js";
+
+export class ItemCarrito {
+  private cantidadValue: number;
+  constructor(public readonly producto: Producto, cantidad: number) {
+    this.cantidadValue = 0;
+    this.actualizarCantidad(cantidad);
+  }
+  get cantidad(): number { return this.cantidadValue; }
+  get subtotal(): number { return Number((this.producto.precio * this.cantidadValue).toFixed(2)); }
+  actualizarCantidad(cantidad: number): void {
+    if (!Number.isInteger(cantidad) || cantidad <= 0) throw new Error("La cantidad debe ser un entero positivo");
+    if (cantidad > this.producto.stock) throw new Error("La cantidad supera el stock disponible");
+    this.cantidadValue = cantidad;
+  }
+}
+
+export class Carrito {
+  private items: ItemCarrito[] = [];
+  agregar(producto: Producto, cantidad = 1): void {
+    const existente = this.items.find(i => i.producto.id === producto.id);
+    if (existente) existente.actualizarCantidad(existente.cantidad + cantidad);
+    else this.items.push(new ItemCarrito(producto, cantidad));
+  }
+  eliminar(productoId: number): void { this.items = this.items.filter(i => i.producto.id !== productoId); }
+  modificar(productoId: number, cantidad: number): void {
+    const item = this.items.find(i => i.producto.id === productoId);
+    if (!item) throw new Error("El producto no está en el carrito");
+    item.actualizarCantidad(cantidad);
+  }
+  obtenerItems(): readonly ItemCarrito[] { return [...this.items]; }
+  get subtotal(): number { return Number(this.items.reduce((s,i)=>s+i.subtotal,0).toFixed(2)); }
+  get envio(): number { return this.items.length === 0 || this.subtotal >= 1200 ? 0 : 99; }
+  get total(): number { return Number((this.subtotal + this.envio).toFixed(2)); }
+  vaciar(): void { this.items = []; }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/domain/Orden.ts
+==========================================================================================
+
+import type { ItemCarrito } from "./Carrito.js";
+export class Orden {
+  readonly fecha = new Date().toISOString();
+  constructor(
+    public readonly id: number,
+    public readonly items: readonly { productoId:number; nombre:string; precio:number; cantidad:number; subtotal:number }[],
+    public readonly subtotal: number,
+    public readonly envio: number,
+    public readonly total: number,
+    public readonly estadoPago: "APROBADO" | "RECHAZADO",
+    public readonly referenciaPago: string
+  ) {}
+  static desdeCarrito(id:number, items:readonly ItemCarrito[], subtotal:number, envio:number, total:number, pago:{aprobado:boolean;referencia:string}): Orden {
+    return new Orden(id,items.map(i=>({productoId:i.producto.id,nombre:i.producto.nombre,precio:i.producto.precio,cantidad:i.cantidad,subtotal:i.subtotal})),subtotal,envio,total,pago.aprobado?"APROBADO":"RECHAZADO",pago.referencia);
+  }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/domain/Pago.ts
+==========================================================================================
+
+export interface MetodoPago {
+  procesar(monto: number): { aprobado: boolean; referencia: string; mensaje: string };
+}
+export class PagoTarjeta implements MetodoPago {
+  procesar(monto: number) {
+    return { aprobado: monto > 0, referencia: `TAR-${Date.now()}`, mensaje: "Pago con tarjeta simulado" };
+  }
+}
+export class PagoTransferencia implements MetodoPago {
+  procesar(monto: number) {
+    return { aprobado: monto > 0, referencia: `TRF-${Date.now()}`, mensaje: "Transferencia simulada" };
+  }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/domain/Producto.ts
+==========================================================================================
+
+export type Categoria = "Playeras" | "Pantalones" | "Sudaderas" | "Tenis" | "Accesorios";
+
+export abstract class Producto {
+  constructor(
+    public readonly id: number,
+    public readonly nombre: string,
+    public readonly categoria: Categoria,
+    private precioValue: number,
+    private stockValue: number,
+    public readonly imagen: string,
+    public readonly descripcion: string
+  ) {
+    if (!nombre.trim()) throw new Error("El nombre es obligatorio");
+    this.validarPrecio(precioValue);
+    this.validarStock(stockValue);
+  }
+
+  get precio(): number { return this.precioValue; }
+  get stock(): number { return this.stockValue; }
+
+  cambiarPrecio(nuevoPrecio: number): void {
+    this.validarPrecio(nuevoPrecio);
+    this.precioValue = nuevoPrecio;
+  }
+
+  reducirStock(cantidad: number): void {
+    if (!Number.isInteger(cantidad) || cantidad <= 0) throw new Error("Cantidad inválida");
+    if (cantidad > this.stockValue) throw new Error(`Stock insuficiente para ${this.nombre}`);
+    this.stockValue -= cantidad;
+  }
+
+  abstract obtenerDetalles(): string;
+
+  toJSON() {
+    return { id: this.id, nombre: this.nombre, categoria: this.categoria, precio: this.precio, stock: this.stock, imagen: this.imagen, descripcion: this.descripcion, detalles: this.obtenerDetalles() };
+  }
+
+  private validarPrecio(valor: number): void {
+    if (!Number.isFinite(valor) || valor <= 0) throw new Error("El precio debe ser mayor que cero");
+  }
+  private validarStock(valor: number): void {
+    if (!Number.isInteger(valor) || valor < 0) throw new Error("El stock debe ser un entero no negativo");
+  }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/domain/Productos.ts
+==========================================================================================
+
+import { Producto, type Categoria } from "./Producto.js";
+
+export class Playera extends Producto {
+  constructor(id:number,nombre:string,precio:number,stock:number,imagen:string,descripcion:string,public readonly talla:string,public readonly material:string) {
+    super(id,nombre,"Playeras",precio,stock,imagen,descripcion);
+  }
+  obtenerDetalles(): string { return `Playera ${this.material}, talla ${this.talla}`; }
+}
+export class Pantalon extends Producto {
+  constructor(id:number,nombre:string,precio:number,stock:number,imagen:string,descripcion:string,public readonly talla:string,public readonly corte:string) {
+    super(id,nombre,"Pantalones",precio,stock,imagen,descripcion);
+  }
+  obtenerDetalles(): string { return `Pantalón corte ${this.corte}, talla ${this.talla}`; }
+}
+export class Sudadera extends Producto {
+  constructor(id:number,nombre:string,precio:number,stock:number,imagen:string,descripcion:string,public readonly talla:string,public readonly tipo:string) {
+    super(id,nombre,"Sudaderas",precio,stock,imagen,descripcion);
+  }
+  obtenerDetalles(): string { return `Sudadera ${this.tipo}, talla ${this.talla}`; }
+}
+export class Accesorio extends Producto {
+  constructor(id:number,nombre:string,precio:number,stock:number,imagen:string,descripcion:string,public readonly color:string) {
+    super(id,nombre,"Accesorios",precio,stock,imagen,descripcion);
+  }
+  obtenerDetalles(): string { return `Accesorio color ${this.color}`; }
+}
+export class Accesorio extends Producto {
+  constructor(id:number,nombre:string,precio:number,stock:number,imagen:string,descripcion:string,public readonly color:string) {
+    super(id,nombre,"Accesorios",precio,stock,imagen,descripcion);
+  }
+  obtenerDetalles(): string { return `Accesorio color ${this.color}`; }
+}
+
+export class Tenis extends Producto {
+  constructor(id:number,nombre:string,precio:number,stock:number,imagen:string,descripcion:string,public readonly numero:number,public readonly color:string) {
+    super(id,nombre,"Tenis",precio,stock,imagen,descripcion);
+  }
+  obtenerDetalles(): string { return `Tenis número ${this.numero}, color ${this.color}`; }
+}
+
+export function crearProducto(data:any): Producto {
+  const base = [Number(data.id),String(data.nombre),Number(data.precio),Number(data.stock),String(data.imagen ?? ""),String(data.descripcion ?? "")] as const;
+  switch (data.categoria as Categoria) {
+    case "Playeras": return new Playera(...base,String(data.talla ?? "M"),String(data.material ?? "Algodón"));
+    case "Pantalones": return new Pantalon(...base,String(data.talla ?? "32"),String(data.corte ?? "Regular"));
+    case "Sudaderas": return new Sudadera(...base,String(data.talla ?? "M"),String(data.tipo ?? "Clásica"));
+    case "Tenis": return new Tenis(...base,Number(data.numero ?? 27),String(data.color ?? "Negro"));
+    case "Accesorios": return new Accesorio(...base,String(data.color ?? "Negro"));
+    default: return new Playera(...base,"Unitalla","Mixto");
+  }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/http/app.ts
+==========================================================================================
+
+import express from "express";
+import cors from "cors";
+import { CatalogoService } from "../application/CatalogoService.js";
+import { OrdenService } from "../application/OrdenService.js";
+
+export function createApp() {
+  const app = express();
+  app.use(cors({origin:"http://localhost:5173"}));
+  app.use(express.json());
+  const catalogo = new CatalogoService();
+  const ordenes = new OrdenService();
+
+  app.get("/api/health",(_req,res)=>res.json({status:"ok",app:"UrbanMarket"}));
+  app.get("/api/products",(req,res)=>{
+    try {
+      const {q,categoria,minPrice,maxPrice} = req.query;
+      res.json(catalogo.listar({
+        q:typeof q==="string"?q:undefined,
+        categoria:typeof categoria==="string" && categoria!=="Todas"?categoria:undefined,
+        minPrice:minPrice!==undefined?Number(minPrice):undefined,
+        maxPrice:maxPrice!==undefined?Number(maxPrice):undefined
+      }));
+    } catch (e) { res.status(400).json({error:(e as Error).message}); }
+  });
+  app.get("/api/products/:id",(req,res)=>{
+    const product = catalogo.obtener(Number(req.params.id));
+    if (!product) return res.status(404).json({error:"Producto no encontrado"});
+    return res.json(product);
+  });
+  app.post("/api/orders",(req,res)=>{
+    try {
+      const order = ordenes.crear(req.body);
+      res.status(201).json(order);
+    } catch (e) { res.status(400).json({error:(e as Error).message}); }
+  });
+  app.get("/api/orders/:id",(req,res)=>{
+    const order = ordenes.obtener(Number(req.params.id));
+    if (!order) return res.status(404).json({error:"Orden no encontrada"});
+    return res.json(order);
+  });
+  return app;
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/infrastructure/Database.ts
+==========================================================================================
+
+import Database from "better-sqlite3";
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+const dbPath = resolve("data/urbanmarket.sqlite");
+mkdirSync(dirname(dbPath), { recursive: true });
+export const db = new Database(dbPath);
+db.pragma("journal_mode = WAL");
+db.exec(`
+CREATE TABLE IF NOT EXISTS products (
+ id INTEGER PRIMARY KEY, nombre TEXT NOT NULL, categoria TEXT NOT NULL,
+ precio REAL NOT NULL, stock INTEGER NOT NULL, imagen TEXT, descripcion TEXT,
+ talla TEXT, material TEXT, corte TEXT, tipo TEXT, numero REAL, color TEXT
+);
+CREATE TABLE IF NOT EXISTS orders (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, subtotal REAL NOT NULL,
+ envio REAL NOT NULL, total REAL NOT NULL, estadoPago TEXT NOT NULL, referenciaPago TEXT NOT NULL,
+ items TEXT NOT NULL
+);
+`);
+const count = (db.prepare("SELECT COUNT(*) AS n FROM products").get() as {n:number}).n;
+if (count === 0) {
+ const insert = db.prepare(`INSERT INTO products (nombre,categoria,precio,stock,imagen,descripcion,talla,material,corte,tipo,numero,color) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+ const seed = [
+  ["Playera Essential negra","Playeras",349,20,"https://images.unsplash.com/photo-1521572163474-6864f9cf17ab?w=700","Playera oversized de algodón premium","M","Algodón",null,null,null,null],
+  ["Playera Graphic blanca","Playeras",399,15,"https://images.unsplash.com/photo-1503341504253-dff4815485f1?w=700","Diseño gráfico minimalista","L","Algodón",null,null,null,null],
+  ["Pantalón Cargo oliva","Pantalones",799,10,"https://images.unsplash.com/photo-1473966968600-fa801b869a1a?w=700","Pantalón cargo urbano","32",null,"Cargo",null,null,null],
+  ["Sudadera Street negra","Sudaderas",899,12,"https://images.unsplash.com/photo-1556821840-3a63f95609a7?w=700","Sudadera cómoda para diario","M",null,null,"Con capucha",null,null],
+  ["Sneakers Urban White","Tenis",1499,8,"https://images.unsplash.com/photo-1542291026-7eec264c27ff?w=700","Sneakers para uso diario",null,null,null,null,27,"Blanco y rojo"],
+  ["Gorra Classic","Accesorios",299,25,"https://images.unsplash.com/photo-1588850561407-ed78c282e89b?w=700","Gorra ajustable",null,null,null,null,null,"Negro"]
+ ];
+ for (const p of seed) insert.run(...p);
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/infrastructure/OrderRepository.ts
+==========================================================================================
+
+import { db } from "./Database.js";
+export class OrderRepository {
+  crear(data:{fecha:string;subtotal:number;envio:number;total:number;estadoPago:string;referenciaPago:string;items:string}): number {
+    const result = db.prepare("INSERT INTO orders (fecha,subtotal,envio,total,estadoPago,referenciaPago,items) VALUES (@fecha,@subtotal,@envio,@total,@estadoPago,@referenciaPago,@items)").run(data);
+    return Number(result.lastInsertRowid);
+  }
+  obtener(id:number): any {
+    const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(id) as any;
+    return row ? {...row,items:JSON.parse(row.items)} : undefined;
+  }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/infrastructure/ProductRepository.ts
+==========================================================================================
+
+import { db } from "./Database.js";
+import { crearProducto } from "../domain/Productos.js";
+import type { Producto } from "../domain/Producto.js";
+
+export class ProductRepository {
+  listar(filtros:{q?:string;categoria?:string;minPrice?:number;maxPrice?:number} = {}): Producto[] {
+    let sql = "SELECT * FROM products WHERE 1=1";
+    const params: unknown[] = [];
+    if (filtros.q) { sql += " AND (LOWER(nombre) LIKE ? OR LOWER(descripcion) LIKE ?)"; params.push(`%${filtros.q.toLowerCase()}%`,`%${filtros.q.toLowerCase()}%`); }
+    if (filtros.categoria) { sql += " AND categoria = ?"; params.push(filtros.categoria); }
+    if (filtros.minPrice !== undefined) { sql += " AND precio >= ?"; params.push(filtros.minPrice); }
+    if (filtros.maxPrice !== undefined) { sql += " AND precio <= ?"; params.push(filtros.maxPrice); }
+    return (db.prepare(sql).all(...params) as any[]).map(crearProducto);
+  }
+  obtener(id:number): Producto | undefined {
+    const row = db.prepare("SELECT * FROM products WHERE id = ?").get(id) as any;
+    return row ? crearProducto(row) : undefined;
+  }
+  actualizarStock(id:number,cantidad:number): void {
+    const result = db.prepare("UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?").run(cantidad,id,cantidad);
+    if (result.changes === 0) throw new Error("Stock insuficiente o producto inexistente");
+  }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/src/server.ts
+==========================================================================================
+
+import { createApp } from "./http/app.js";
+const PORT = Number(process.env.PORT ?? 4000);
+createApp().listen(PORT,()=>console.log(`UrbanMarket API disponible en http://localhost:${PORT}/api`));
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/backend/tsconfig.json
+==========================================================================================
+
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": "src",
+    "outDir": "dist",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": [
+    "src/**/*.ts"
+  ]
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/docs/casos-de-prueba.md
+==========================================================================================
+
+# Casos de prueba de UrbanMarket
+
+| ID | Escenario | Entrada | Resultado esperado | Implementación |
+|---|---|---|---|---|
+| CP01 | Agregar producto | Playera, cantidad 1 | Carrito contiene 1 línea | `Carrito.test.ts` |
+| CP02 | Eliminar producto | ID 1 | Carrito vacío | `Carrito.test.ts` |
+| CP03 | Modificar cantidad | ID 1, cantidad 3 | Cantidad actualizada a 3 | `Carrito.test.ts` |
+| CP04 | Subtotal | $300 × 2 | $600 | `Carrito.test.ts` |
+| CP05 | Total/envío | $300 × 4 | Total $1,200 y envío gratis | `Carrito.test.ts` |
+| CP06 | Validar stock | Stock 10, cantidad 11 | Error de stock | `Carrito.test.ts` |
+| CP07 | Validar cantidad | Cantidad 0 | Error de cantidad | `Carrito.test.ts` |
+| CP08 | Validar precio | Precio -5 | Error de precio | `Carrito.test.ts` |
+| CP09 | Generar orden | Productos y método de pago | Orden persistida | Endpoint `POST /api/orders` |
+
+Ejecutar con `cd backend && npm test`.
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/docs/uml.mmd
+==========================================================================================
+
+classDiagram
+  class Producto {
+    <<abstract>>
+    +number id
+    +string nombre
+    +Categoria categoria
+    -number precioValue
+    -number stockValue
+    +precio number
+    +stock number
+    +cambiarPrecio(nuevoPrecio) void
+    +reducirStock(cantidad) void
+    +obtenerDetalles()* string
+  }
+  class Playera
+  class Pantalon
+  class Sudadera
+  class Tenis
+  class Accesorio
+  class Carrito {
+    -ItemCarrito[] items
+    +agregar(producto,cantidad) void
+    +eliminar(productoId) void
+    +modificar(productoId,cantidad) void
+    +subtotal number
+    +envio number
+    +total number
+  }
+  class ItemCarrito {
+    +Producto producto
+    -number cantidadValue
+    +cantidad number
+    +subtotal number
+    +actualizarCantidad(cantidad) void
+  }
+  class MetodoPago {
+    <<interface>>
+    +procesar(monto) ResultadoPago
+  }
+  class PagoTarjeta
+  class PagoTransferencia
+  class Orden {
+    +number id
+    +items LineaOrden[]
+    +number subtotal
+    +number envio
+    +number total
+    +estadoPago string
+  }
+  class CatalogoService
+  class OrdenService
+  Producto <|-- Playera
+  Producto <|-- Pantalon
+  Producto <|-- Sudadera
+  Producto <|-- Tenis
+  Producto <|-- Accesorio
+  Carrito *-- ItemCarrito
+  ItemCarrito --> Producto
+  MetodoPago <|.. PagoTarjeta
+  MetodoPago <|.. PagoTransferencia
+  OrdenService --> Carrito
+  OrdenService --> MetodoPago
+  OrdenService --> Orden
+  CatalogoService --> Producto
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/frontend/index.html
+==========================================================================================
+
+<!doctype html><html lang="es"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="theme-color" content="#111111"/><title>UrbanMarket | Streetwear</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/frontend/package.json
+==========================================================================================
+
+{
+  "name": "urbanmarket-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.1.0",
+    "typescript": "~5.7.2",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "lucide-react": "^0.468.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.8",
+    "@types/react-dom": "^19.0.3"
+  }
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/frontend/src/App.tsx
+==========================================================================================
+
+import { useEffect, useMemo, useState } from "react";
+import { ShoppingBag, Search, Plus, Minus, Trash2, X, ArrowRight, CheckCircle2, Menu, SlidersHorizontal } from "lucide-react";
+
+type Product = {id:number;nombre:string;categoria:string;precio:number;stock:number;imagen:string;descripcion:string};
+type CartLine = {product:Product;quantity:number};
+const API = "http://localhost:4000/api";
+const money = (n:number) => n.toLocaleString("es-MX",{style:"currency",currency:"MXN"});
+const categories = ["Todas","Playeras","Pantalones","Sudaderas","Tenis","Accesorios"];
+
+export default function App() {
+  const [products,setProducts] = useState<Product[]>([]);
+  const [cart,setCart] = useState<CartLine[]>([]);
+  const [query,setQuery] = useState("");
+  const [category,setCategory] = useState("Todas");
+  const [sort,setSort] = useState("featured");
+  const [cartOpen,setCartOpen] = useState(false);
+  const [checkout,setCheckout] = useState(false);
+  const [payment,setPayment] = useState("tarjeta");
+  const [notice,setNotice] = useState("");
+  const [loading,setLoading] = useState(true);
+
+  useEffect(()=>{ const params = new URLSearchParams(); if(query)params.set("q",query); if(category!=="Todas")params.set("categoria",category);
+    setLoading(true); fetch(`${API}/products?${params}`).then(r=>r.json()).then(setProducts).catch(()=>setNotice("No se pudo conectar con el servidor. Inicia el backend en el puerto 4000.")).finally(()=>setLoading(false));
+  },[query,category]);
+
+  const sorted = useMemo(()=>[...products].sort((a,b)=>sort==="low"?a.precio-b.precio:sort==="high"?b.precio-a.precio:0),[products,sort]);
+  const count = cart.reduce((s,l)=>s+l.quantity,0);
+  const subtotal = cart.reduce((s,l)=>s+l.product.precio*l.quantity,0);
+  const shipping = cart.length===0 || subtotal>=1200 ? 0 : 99;
+  const total = subtotal+shipping;
+
+  function add(product:Product) {
+    setCart(old=>{const found=old.find(l=>l.product.id===product.id); if(found)return old.map(l=>l.product.id===product.id?{...l,quantity:Math.min(l.quantity+1,product.stock)}:l); return [...old,{product,quantity:1}];});
+    setNotice("Producto agregado al carrito");
+  }
+  function change(id:number,delta:number) { setCart(old=>old.map(l=>l.product.id===id?{...l,quantity:Math.max(1,Math.min(l.quantity+delta,l.product.stock))}:l)); }
+  function remove(id:number) { setCart(old=>old.filter(l=>l.product.id!==id)); }
+  async function buy() {
+    try {
+      const response=await fetch(`${API}/orders`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({items:cart.map(l=>({productoId:l.product.id,cantidad:l.quantity})),metodoPago:payment})});
+      const data=await response.json(); if(!response.ok)throw new Error(data.error||"No se pudo generar la orden");
+      setNotice(`¡Compra exitosa! Orden #${data.id} · ${money(data.total)}`); setCart([]); setCheckout(false); setCartOpen(false);
+      const refresh=await fetch(`${API}/products`); setProducts(await refresh.json());
+    } catch(e) { setNotice((e as Error).message); }
+  }
+
+  return <div className="app">
+    <div className="announcement">ENVÍO GRATIS EN COMPRAS MAYORES A $1,200 MXN</div>
+    <header className="header">
+      <button className="icon-btn mobile-menu" aria-label="Menú"><Menu/></button>
+      <a className="logo" href="#"><span>URBAN</span>MARKET<span className="logo-dot">.</span></a>
+      <nav><a href="#catalogo">NOVEDADES</a><a href="#catalogo">ROPA</a><a href="#catalogo">SNEAKERS</a><a href="#about">NOSOTROS</a></nav>
+      <button className="cart-trigger" onClick={()=>setCartOpen(true)}><ShoppingBag size={19}/> <span>BOLSA</span><b>{count}</b></button>
+    </header>
+
+    <main>
+      <section className="hero">
+        <div className="hero-copy"><p className="eyebrow">DROP 01 / 2026</p><h1>VISTE<br/><em>SIN REGLAS.</em></h1><p>Tu estilo. Tu calle. Tu identidad. Descubre piezas esenciales para moverte a tu manera.</p><a className="hero-cta" href="#catalogo">EXPLORAR COLECCIÓN <ArrowRight size={17}/></a></div>
+        <div className="hero-image"><img src="https://images.unsplash.com/photo-1523398002811-999ca8dec234?w=1400" alt="Moda urbana streetwear"/><div className="hero-stamp">STREET<br/>CULTURE<br/>® 2026</div></div>
+        <div className="hero-index">01 — 04</div>
+      </section>
+
+      <section className="ticker"><span>OWN YOUR STYLE ✳ STREETWEAR CULTURE ✳ OWN YOUR STYLE ✳ STREETWEAR CULTURE ✳</span></section>
+
+      <section className="catalog section" id="catalogo">
+        <div className="section-heading"><div><p className="eyebrow">SELECCIÓN URBANMARKET</p><h2>ENCUENTRA TU <em>FIT.</em></h2></div><span className="result-count">{products.length} PRODUCTOS</span></div>
+        <div className="toolbar">
+          <div className="searchbox"><Search size={18}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Buscar prendas, sneakers..."/></div>
+          <div className="filters"><SlidersHorizontal size={16}/><select value={category} onChange={e=>setCategory(e.target.value)}>{categories.map(c=><option key={c}>{c}</option>)}</select><select value={sort} onChange={e=>setSort(e.target.value)}><option value="featured">Destacados</option><option value="low">Precio: menor a mayor</option><option value="high">Precio: mayor a menor</option></select></div>
+        </div>
+        {loading?<div className="empty">Cargando colección...</div>:<div className="product-grid">{sorted.map((p,i)=><article className="product-card" key={p.id}>
+          <div className="product-photo"><img src={p.imagen} alt={p.nombre} loading="lazy"/><span className="product-tag">{i===0?"BEST SELLER":p.categoria.toUpperCase()}</span><button className="quick-add" onClick={()=>add(p)} aria-label={`Agregar ${p.nombre}`}><Plus/></button></div>
+          <div className="product-meta"><div><p className="product-category">{p.categoria}</p><h3>{p.nombre}</h3></div><strong>{money(p.precio)}</strong></div><p className="stock">{p.stock>0?`${p.stock} disponibles`:"Agotado"}</p>
+        </article>)}</div>}
+        {!loading&&products.length===0&&<div className="empty">No encontramos productos. Prueba otra búsqueda.</div>}
+      </section>
+
+      <section className="manifesto" id="about"><p className="eyebrow">NO SEGUIR. DEFINIR.</p><h2>LA CALLE ES<br/><em>EL ESCENARIO.</em></h2><p>UrbanMarket reúne básicos, piezas statement y sneakers para expresar quién eres sin decir una palabra.</p></section>
+    </main>
+
+    <footer><a className="logo" href="#"><span>URBAN</span>MARKET<span className="logo-dot">.</span></a><p>© 2026 URBANMARKET — PROYECTO ACADÉMICO</p><span>HECHO PARA LA CALLE.</span></footer>
+
+    {notice&&<div className="toast"><CheckCircle2 size={18}/>{notice}<button onClick={()=>setNotice("")}><X size={16}/></button></div>}
+    {cartOpen&&<div className="overlay" onClick={()=>setCartOpen(false)}><aside className="drawer" onClick={e=>e.stopPropagation()}>
+      <div className="drawer-head"><div><p className="eyebrow">TU SELECCIÓN</p><h2>MI BOLSA <span>({count})</span></h2></div><button className="icon-btn" onClick={()=>setCartOpen(false)}><X/></button></div>
+      {cart.length===0?<div className="empty cart-empty">Tu bolsa está esperando algo bueno.</div>:<><div className="cart-lines">{cart.map(l=><div className="cart-line" key={l.product.id}><img src={l.product.imagen} alt={l.product.nombre}/><div className="line-info"><h3>{l.product.nombre}</h3><strong>{money(l.product.precio)}</strong><div className="quantity"><button onClick={()=>change(l.product.id,-1)}><Minus size={13}/></button><span>{l.quantity}</span><button onClick={()=>change(l.product.id,1)}><Plus size={13}/></button></div></div><button className="remove" onClick={()=>remove(l.product.id)}><Trash2 size={17}/></button></div>)}</div>
+      <div className="cart-summary"><div><span>Subtotal</span><b>{money(subtotal)}</b></div><div><span>Envío</span><b>{shipping===0?"GRATIS":money(shipping)}</b></div><div className="grand-total"><span>Total</span><b>{money(total)}</b></div><p>{subtotal>=1200?"¡Tu envío es gratis!":`Te faltan ${money(1200-subtotal)} para envío gratis.`}</p><button className="checkout-btn" onClick={()=>setCheckout(true)}>CONTINUAR COMPRA <ArrowRight size={17}/></button></div></>}
+    </aside></div>}
+
+    {checkout&&<div className="overlay checkout-overlay" onClick={()=>setCheckout(false)}><div className="checkout-modal" onClick={e=>e.stopPropagation()}><div className="drawer-head"><div><p className="eyebrow">ÚLTIMO PASO</p><h2>CONFIRMAR <em>ORDEN.</em></h2></div><button className="icon-btn" onClick={()=>setCheckout(false)}><X/></button></div><p className="checkout-total">Total a pagar <strong>{money(total)}</strong></p><label className="field-label">MÉTODO DE PAGO SIMULADO</label><select className="payment-select" value={payment} onChange={e=>setPayment(e.target.value)}><option value="tarjeta">Tarjeta (simulación)</option><option value="transferencia">Transferencia (simulación)</option></select><p className="disclaimer">Esta compra es una simulación académica. No se realizará ningún cargo real.</p><button className="checkout-btn" onClick={buy}>CONFIRMAR COMPRA <ArrowRight size={17}/></button></div></div>}
+  </div>;
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/frontend/src/main.tsx
+==========================================================================================
+
+import React from 'react'; import ReactDOM from 'react-dom/client'; import App from './App'; import './styles.css'; ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/frontend/src/styles.css
+==========================================================================================
+
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+:root{font-family:'DM Sans',sans-serif;color:#151515;background:#f7f7f4;font-synthesis:none;text-rendering:optimizeLegibility}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0}.app{overflow:hidden}.announcement{background:#171717;color:#fff;text-align:center;font-size:10px;letter-spacing:2px;padding:10px;font-weight:700}.header{height:82px;padding:0 6.5%;display:flex;align-items:center;justify-content:space-between;background:#f7f7f4;border-bottom:1px solid #e5e5df}.logo{font:700 22px 'Space Grotesk';letter-spacing:-1.5px;color:#151515;text-decoration:none}.logo span:first-child{font-weight:400}.logo-dot{color:#d7ff36}.header nav{display:flex;gap:36px}.header nav a,footer p,footer>span{font-size:10px;letter-spacing:1.5px;text-decoration:none;color:#333;font-weight:700}.cart-trigger,.icon-btn{border:0;background:none;display:flex;align-items:center;gap:10px;cursor:pointer;font-weight:700;font-size:11px}.cart-trigger b{background:#d7ff36;border-radius:50%;width:22px;height:22px;display:grid;place-items:center}.mobile-menu{display:none}.hero{min-height:590px;background:#e8e9e2;display:grid;grid-template-columns:1fr 1fr;position:relative;padding:55px 6.5% 65px;gap:5%}.hero-copy{align-self:center;z-index:1}.eyebrow{font-size:10px;letter-spacing:2px;font-weight:700;color:#777;margin:0 0 18px}.hero h1,.section-heading h2,.manifesto h2{font:700 clamp(54px,7vw,100px)/.9 'Space Grotesk';letter-spacing:-6px;margin:0 0 25px}.hero h1 em,.section-heading h2 em,.manifesto h2 em,.checkout-modal h2 em{font-style:normal;color:#777}.hero-copy>p:not(.eyebrow){max-width:380px;line-height:1.7;color:#555;font-size:14px}.hero-cta{margin-top:26px;display:inline-flex;gap:25px;align-items:center;background:#d7ff36;padding:17px 22px;text-decoration:none;color:#111;font-size:10px;font-weight:700;letter-spacing:1px}.hero-image{position:relative;min-height:430px;overflow:hidden;background:#bbb}.hero-image img{width:100%;height:100%;position:absolute;object-fit:cover;filter:grayscale(100%)}.hero-stamp{position:absolute;right:18px;bottom:18px;background:#d7ff36;padding:18px;font:700 13px/1.2 'Space Grotesk';letter-spacing:1px}.hero-index{position:absolute;bottom:22px;left:6.5%;font-size:10px;letter-spacing:2px}.ticker{background:#d7ff36;padding:15px 0;overflow:hidden;white-space:nowrap;font:700 13px 'Space Grotesk';letter-spacing:2px}.ticker span{display:block;text-align:center}.section{padding:100px 6.5%}.section-heading{display:flex;justify-content:space-between;align-items:end;margin-bottom:35px}.section-heading h2{font-size:54px;letter-spacing:-3px;margin:0}.result-count{font-size:10px;letter-spacing:1px;color:#777;padding-bottom:8px}.toolbar{display:flex;justify-content:space-between;gap:20px;margin-bottom:30px;border-bottom:1px solid #ddd;padding-bottom:18px}.searchbox{display:flex;align-items:center;gap:12px;flex:1;max-width:390px}.searchbox input{border:0;background:transparent;outline:none;width:100%;font:13px 'DM Sans'}.filters{display:flex;gap:12px;align-items:center}.filters select,.payment-select{border:1px solid #ddd;background:transparent;padding:10px 12px;font:11px 'DM Sans';color:#333}.product-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:42px 20px}.product-photo{height:370px;position:relative;background:#e9e9e5;overflow:hidden}.product-photo img{width:100%;height:100%;object-fit:cover;transition:transform .5s}.product-card:hover .product-photo img{transform:scale(1.04)}.product-tag{position:absolute;left:13px;top:13px;background:#f7f7f4;padding:8px 10px;font-size:9px;font-weight:700;letter-spacing:1px}.quick-add{position:absolute;right:13px;bottom:13px;border:0;background:#d7ff36;width:43px;height:43px;display:grid;place-items:center;cursor:pointer}.product-meta{display:flex;justify-content:space-between;gap:10px;padding-top:15px}.product-category,.stock{font-size:10px;color:#888;margin:0 0 6px}.product-meta h3{font-size:14px;margin:0;font-weight:600}.product-meta strong{font-size:13px;white-space:nowrap}.stock{margin-top:8px}.manifesto{background:#171717;color:#fff;padding:100px 10%;text-align:center}.manifesto .eyebrow{color:#b5b5b5}.manifesto h2{font-size:clamp(48px,8vw,90px);letter-spacing:-5px}.manifesto h2 em{color:#d7ff36}.manifesto>p:last-child{max-width:470px;margin:25px auto 0;color:#aaa;line-height:1.8;font-size:13px}footer{padding:35px 6.5%;display:flex;justify-content:space-between;align-items:center}footer p,footer>span{font-size:9px;color:#777}.overlay{position:fixed;inset:0;background:#0008;z-index:5;display:flex;justify-content:flex-end}.drawer{height:100%;width:min(480px,100%);background:#f7f7f4;padding:30px;display:flex;flex-direction:column;animation:slide .2s ease}@keyframes slide{from{transform:translateX(30px);opacity:.5}to{transform:none;opacity:1}}.drawer-head{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #ddd;padding-bottom:22px}.drawer-head .eyebrow{margin-bottom:7px}.drawer-head h2,.checkout-modal h2{font:700 28px 'Space Grotesk';margin:0;letter-spacing:-1px}.drawer-head h2 span{color:#888;font-size:17px}.cart-lines{overflow:auto;flex:1}.cart-line{display:flex;gap:15px;padding:20px 0;border-bottom:1px solid #ddd;align-items:center}.cart-line img{width:85px;height:100px;object-fit:cover;background:#eee}.line-info{flex:1}.line-info h3{font-size:13px;margin:0 0 8px}.line-info strong{font-size:12px}.quantity{display:flex;align-items:center;gap:13px;margin-top:12px}.quantity button{border:1px solid #ddd;background:transparent;width:25px;height:25px;display:grid;place-items:center;cursor:pointer}.quantity span{font-size:12px}.remove{border:0;background:none;color:#888;cursor:pointer}.cart-summary{padding-top:20px}.cart-summary>div{display:flex;justify-content:space-between;margin:12px 0;font-size:12px}.grand-total{border-top:1px solid #ddd;padding-top:17px;font-size:16px!important;font-weight:700}.cart-summary>p{font-size:10px;color:#777}.checkout-btn{border:0;background:#d7ff36;width:100%;padding:17px;display:flex;justify-content:center;align-items:center;gap:15px;font-size:10px;font-weight:700;letter-spacing:1px;cursor:pointer;margin-top:20px}.empty{padding:55px 15px;text-align:center;color:#888;font-size:13px}.cart-empty{margin:auto}.toast{position:fixed;z-index:10;bottom:25px;left:50%;transform:translateX(-50%);background:#171717;color:white;padding:14px 18px;display:flex;align-items:center;gap:12px;font-size:12px;box-shadow:0 8px 30px #0002}.toast svg{color:#d7ff36}.toast button{background:none;border:0;color:white;display:grid;cursor:pointer}.checkout-overlay{justify-content:center;align-items:center;padding:20px}.checkout-modal{background:#f7f7f4;width:min(460px,100%);padding:30px}.checkout-total{display:flex;justify-content:space-between;padding:20px 0;border-bottom:1px solid #ddd;font-size:13px}.field-label{display:block;font-size:10px;letter-spacing:1px;font-weight:700;margin:20px 0 10px}.payment-select{width:100%;padding:14px}.disclaimer{font-size:11px;color:#777;line-height:1.6}
+@media(max-width:800px){.header{height:70px;padding:0 5%}.header nav{display:none}.mobile-menu{display:block}.logo{font-size:19px}.hero{grid-template-columns:1fr;padding:55px 7% 55px;gap:30px}.hero h1{font-size:65px}.hero-image{min-height:330px}.hero-index{left:7%}.section{padding:70px 5%}.section-heading h2{font-size:40px}.product-grid{grid-template-columns:repeat(2,1fr);gap:28px 12px}.product-photo{height:260px}.toolbar{flex-direction:column}.filters{flex-wrap:wrap}.filters select{flex:1;min-width:130px}footer{gap:15px;flex-wrap:wrap}footer p{order:3;width:100%}}
+@media(max-width:480px){.product-grid{grid-template-columns:1fr 1fr}.product-photo{height:210px}.product-meta{flex-direction:column;gap:7px}.section-heading{align-items:start;gap:10px;flex-direction:column}.hero h1{font-size:56px;letter-spacing:-4px}.manifesto{padding:75px 7%}.manifesto h2{font-size:53px}.drawer{padding:22px}.filters select{font-size:10px}}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/frontend/tsconfig.json
+==========================================================================================
+
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": [
+      "ES2020",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true
+  },
+  "include": [
+    "src"
+  ]
+}
+
+
+==========================================================================================
+ARCHIVO: UrbanMarket/frontend/vite.config.ts
+==========================================================================================
+
+import { defineConfig } from 'vite'; import react from '@vitejs/plugin-react'; export default defineConfig({plugins:[react()],server:{port:5173}});
+
