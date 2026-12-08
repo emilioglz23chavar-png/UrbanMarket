@@ -1,0 +1,64 @@
+classDiagram
+  class Producto {
+    <<abstract>>
+    +number id
+    +string nombre
+    +Categoria categoria
+    -number precioValue
+    -number stockValue
+    +precio number
+    +stock number
+    +cambiarPrecio(nuevoPrecio) void
+    +reducirStock(cantidad) void
+    +obtenerDetalles()* string
+  }
+  class Playera
+  class Pantalon
+  class Sudadera
+  class Tenis
+  class Accesorio
+  class Carrito {
+    -ItemCarrito[] items
+    +agregar(producto,cantidad) void
+    +eliminar(productoId) void
+    +modificar(productoId,cantidad) void
+    +subtotal number
+    +envio number
+    +total number
+  }
+  class ItemCarrito {
+    +Producto producto
+    -number cantidadValue
+    +cantidad number
+    +subtotal number
+    +actualizarCantidad(cantidad) void
+  }
+  class MetodoPago {
+    <<interface>>
+    +procesar(monto) ResultadoPago
+  }
+  class PagoTarjeta
+  class PagoTransferencia
+  class Orden {
+    +number id
+    +items LineaOrden[]
+    +number subtotal
+    +number envio
+    +number total
+    +estadoPago string
+  }
+  class CatalogoService
+  class OrdenService
+  Producto <|-- Playera
+  Producto <|-- Pantalon
+  Producto <|-- Sudadera
+  Producto <|-- Tenis
+  Producto <|-- Accesorio
+  Carrito *-- ItemCarrito
+  ItemCarrito --> Producto
+  MetodoPago <|.. PagoTarjeta
+  MetodoPago <|.. PagoTransferencia
+  OrdenService --> Carrito
+  OrdenService --> MetodoPago
+  OrdenService --> Orden
+  CatalogoService --> Producto
